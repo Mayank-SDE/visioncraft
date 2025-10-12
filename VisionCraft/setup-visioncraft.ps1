@@ -40,8 +40,8 @@ RABBIT_URL=amqp://rabbitmq:5672
 RABBIT_QUEUE=visioncraft.jobs
 
 # Server
-PORT=8080
-PUBLIC_BASE_URL=http://server:8080
+PORT=8089
+PUBLIC_BASE_URL=http://server:8089
 CORS_ORIGIN=http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173
 "@ | Set-Content -Encoding UTF8 (Join-Path $root ".env")
 
@@ -78,7 +78,7 @@ services:
     build: ./server
     env_file: .env
     depends_on: [minio, rabbitmq, createbucket]
-    ports: ["8080:8080"]
+    ports: ["8089:8089"]
 
   worker:
     build: ./worker
@@ -150,7 +150,7 @@ await app.register(projectsRoutes, { prefix: '/v1/projects' })
 await app.register(uploadsRoutes,  { prefix: '/v1/uploads' })
 await app.register(jobsRoutes,     { prefix: '/v1/jobs' })
 
-const port = Number(process.env.PORT ?? 8080)
+const port = Number(process.env.PORT ?? 8089)
 app.listen({ port, host: '0.0.0.0' })
 "@ | Set-Content -Encoding UTF8 (Join-Path $root "server\src\index.ts")
 
@@ -325,7 +325,7 @@ from engines.fake_make_gltf import make_demo_gltf
 
 RABBIT_URL = os.getenv('RABBIT_URL', 'amqp://rabbitmq:5672')
 QUEUE = os.getenv('RABBIT_QUEUE', 'visioncraft.jobs')
-SERVER_URL = os.getenv('PUBLIC_BASE_URL', 'http://server:8080')
+SERVER_URL = os.getenv('PUBLIC_BASE_URL', 'http://server:8089')
 
 minio_client = Minio(
     os.getenv('MINIO_ENDPOINT', 'minio'),
@@ -441,11 +441,11 @@ docker compose pull | Out-Null
 docker compose up -d --build
 
 Write-Host "`nAll set! 🚀" -ForegroundColor Green
-Write-Host "API:     http://localhost:8080"
+Write-Host "API:     http://localhost:8089"
 Write-Host "MinIO:   http://localhost:9001  (admin / admin123)"
 Write-Host "Rabbit:  http://localhost:15672 (guest / guest)"
 Write-Host "`nNext steps:"
-Write-Host "1) In your React app (vision-craft-client), add .env with VITE_API_URL=http://localhost:8080"
+Write-Host "1) In your React app (vision-craft-client), add .env with VITE_API_URL=http://localhost:8089"
 Write-Host "2) Wire CreateProjectModal to POST /v1/projects, POST /v1/uploads?projectId=..., POST /v1/jobs"
 Write-Host "3) In ProcessingPage, connect to SSE: GET /v1/jobs/{jobId}/stream"
 Write-Host "4) When ready, fetch project and load outputs.modelUrl into your Three viewer (supports .gltf now)."

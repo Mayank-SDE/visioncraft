@@ -57,7 +57,7 @@
       port: 3000,
       open: true,
        proxy: {
-    '/v1': { target: 'http://localhost:8080', changeOrigin: true }
+    '/v1': { target: 'http://localhost:8089', changeOrigin: true }
   }
     },
   });

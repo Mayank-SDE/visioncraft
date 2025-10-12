@@ -2,12 +2,10 @@
 import json, os, io, time, tempfile, subprocess, shutil, glob, pathlib
 import pika, requests, numpy as np
 from minio import Minio
-import open3d as o3d
-import laspy
 
 RABBIT_URL = os.getenv('RABBIT_URL', 'amqp://rabbitmq:5672')
 QUEUE = os.getenv('RABBIT_QUEUE', 'visioncraft.jobs')
-SERVER_URL = os.getenv('PUBLIC_BASE_URL', 'http://server:8080')
+SERVER_URL = os.getenv('PUBLIC_BASE_URL', 'http://server:8089')
 
 MINIO = Minio(
     os.getenv('MINIO_ENDPOINT', 'minio'),
@@ -46,15 +44,17 @@ def upload_file(local_path, key):
 
 # ---------- photogrammetry (Meshroom) ----------
 def run_meshroom(images_dir: str, out_dir: str):
-    # Meshroom headless pipeline
     cmd = [
         "/usr/local/bin/Meshroom.AppImage", "meshroom_photogrammetry",
-        "--input", images_dir, "--output", out_dir, "--save", os.path.join(out_dir, "project.mg")
+        "--input", images_dir,
+        "--output", out_dir,
+        "--save", os.path.join(out_dir, "project.mg"),
+        "--forceCompute"
     ]
-    print("Running:", " ".join(cmd))
+    print("[meshroom] Running:", " ".join(cmd), flush=True)
     subprocess.check_call(cmd)
 
-    # Meshroom outputs textured mesh here (varies by version)
+    # Find a textured OBJ
     candidates = [
         "Texturing/texturedMesh.obj",
         "MeshroomCache/Texturing/*/texturedMesh.obj",
@@ -63,6 +63,7 @@ def run_meshroom(images_dir: str, out_dir: str):
     for pat in candidates:
         g = glob.glob(os.path.join(out_dir, pat))
         if g:
+            print(f"[meshroom] Found mesh: {g[0]}", flush=True)
             return g[0]
     raise RuntimeError("Meshroom output OBJ not found")
 
@@ -77,6 +78,9 @@ def obj_to_glb(obj_path: str, out_glb: str):
 
 # ---------- LiDAR (Open3D Poisson) ----------
 def lidar_to_glb(inputs: list[str], out_glb: str):
+    import open3d as o3d
+    import laspy
+    import pathlib, numpy as np
     # Accept .las/.laz/.ply
     pts = []
     for p in inputs:
@@ -103,6 +107,7 @@ def lidar_to_glb(inputs: list[str], out_glb: str):
 
 # ---------- Mixed ----------
 def icp_merge(glb_a: str, glb_b: str, out_glb: str):
+    import open3d as o3d
     ma = o3d.io.read_triangle_mesh(glb_a); ma.compute_vertex_normals()
     mb = o3d.io.read_triangle_mesh(glb_b); mb.compute_vertex_normals()
     pa = ma.sample_points_uniformly(50000)
@@ -121,50 +126,71 @@ def handle_job(body):
     job = json.loads(body)
     job_id = job['jobId']; project_id = job['projectId']
     jtype = job.get('type', 'photogrammetry')
+    print(f"[job] start id={job_id} type={jtype}", flush=True)
     emit_progress(job_id, "Start", 0, 2, f"{jtype}…")
 
     keys = list_project_uploads(project_id)
-    if not keys: raise RuntimeError("No uploads found for project")
+    print(f"[job] found {len(keys)} uploads", flush=True)
+    if not keys:
+        raise RuntimeError("No uploads found for project")
 
     with tempfile.TemporaryDirectory() as tmp:
         loc = download_to_dir(keys, os.path.join(tmp, "inputs"))
         out_dir = os.path.join(tmp, "out"); os.makedirs(out_dir, exist_ok=True)
 
-        if jtype == 'photogrammetry':
-            emit_progress(job_id, "Photogrammetry", 5, 15, "Running Meshroom")
-            obj = run_meshroom(images_dir=os.path.join(tmp, "inputs"), out_dir=out_dir)
-            emit_progress(job_id, "Photogrammetry", 75, 60, "Converting")
-            glb = os.path.join(out_dir, "model.glb")
-            obj_to_glb(obj, glb)
-            key = f"projects/{project_id}/outputs/model.glb"
-            upload_file(glb, key)
+        try:
+            if jtype == 'photogrammetry':
+                emit_progress(job_id, "Photogrammetry", 5, 15, "Running Meshroom")
+                obj = run_meshroom(images_dir=os.path.join(tmp, "inputs"), out_dir=out_dir)
 
-        elif jtype == 'lidar':
-            emit_progress(job_id, "LiDAR", 15, 40, "Meshing")
-            glb = os.path.join(out_dir, "lidar.glb")
-            lidar_to_glb(loc, glb)
-            key = f"projects/{project_id}/outputs/lidar.glb"
-            upload_file(glb, key)
+                emit_progress(job_id, "Photogrammetry", 75, 60, "Converting to GLB")
+                glb = os.path.join(out_dir, "model.glb")
+                obj_to_glb(obj, glb)
+                key = f"projects/{project_id}/outputs/model.glb"
+                upload_file(glb, key)
 
-        else:  # mixed
-            emit_progress(job_id, "Mixed", 10, 20, "Photogrammetry stage")
-            obj = run_meshroom(images_dir=os.path.join(tmp, "inputs"), out_dir=os.path.join(tmp, "meshroom"))
-            glb_photo = os.path.join(tmp, "meshroom", "photo.glb")
-            obj_to_glb(obj, glb_photo)
+            elif jtype == 'lidar':
+                emit_progress(job_id, "LiDAR", 15, 40, "Meshing")
+                glb = os.path.join(out_dir, "lidar.glb")
+                lidar_to_glb(loc, glb)
+                key = f"projects/{project_id}/outputs/lidar.glb"
+                upload_file(glb, key)
 
-            emit_progress(job_id, "Mixed", 55, 60, "LiDAR stage")
-            glb_lidar = os.path.join(tmp, "meshroom", "lidar.glb")
-            lidar_to_glb(loc, glb_lidar)
+            else:  # mixed
+                emit_progress(job_id, "Mixed", 10, 20, "Photogrammetry stage")
+                obj = run_meshroom(images_dir=os.path.join(tmp, "inputs"), out_dir=os.path.join(tmp, "meshroom"))
+                glb_photo = os.path.join(tmp, "meshroom", "photo.glb")
+                obj_to_glb(obj, glb_photo)
 
-            emit_progress(job_id, "Mixed", 80, 85, "Align & merge")
-            glb = os.path.join(out_dir, "mixed.glb")
-            icp_merge(glb_photo, glb_lidar, glb)
-            key = f"projects/{project_id}/outputs/mixed.glb"
-            upload_file(glb, key)
+                emit_progress(job_id, "Mixed", 55, 60, "LiDAR stage")
+                glb_lidar = os.path.join(tmp, "meshroom", "lidar.glb")
+                lidar_to_glb(loc, glb_lidar)
 
-    # notify server
-    requests.post(f"{SERVER_URL}/v1/projects/{project_id}/outputs", json={'key': key})
-    emit_progress(job_id, "Done", 100, 100, "Completed")
+                emit_progress(job_id, "Mixed", 80, 85, "Align & merge")
+                glb = os.path.join(out_dir, "mixed.glb")
+                icp_merge(glb_photo, glb_lidar, glb)
+                key = f"projects/{project_id}/outputs/mixed.glb"
+                upload_file(glb, key)
+
+        except Exception as e:
+            print(f"[job] ERROR: {e}", flush=True)
+            emit_progress(job_id, "Error", 100, 100, f"{type(e).__name__}: {e}")
+
+            # Try to upload whatever Meshroom produced as a fallback (dense point cloud)
+            fused = glob.glob(os.path.join(out_dir, "MeshroomCache", "DepthMapFilter", "*", "fused.ply"))
+            if fused:
+                print(f"[job] Fallback: uploading point cloud {fused[0]}", flush=True)
+                key = f"projects/{project_id}/outputs/fused.ply"
+                MINIO.fput_object(BUCKET, key, fused[0], content_type="model/ply")
+                # notify server anyway (viewer can show PLY)
+                requests.post(f"{SERVER_URL}/v1/projects/{project_id}/outputs", json={'key': key})
+            else:
+                raise  # bubble up if truly nothing
+
+        else:
+            # success path
+            requests.post(f"{SERVER_URL}/v1/projects/{project_id}/outputs", json={'key': key})
+            emit_progress(job_id, "Done", 100, 100, "Completed")
 
 def main():
     params = pika.URLParameters(RABBIT_URL)

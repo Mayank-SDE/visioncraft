@@ -34,5 +34,5 @@ await app.register(projectsRoutes, { prefix: '/v1/projects' })
 await app.register(uploadsRoutes,  { prefix: '/v1/uploads' })
 await app.register(jobsRoutes,     { prefix: '/v1/jobs' })
 
-const port = Number(process.env.PORT ?? 8080)
+const port = Number(process.env.PORT ?? 8089)
 app.listen({ port, host: '0.0.0.0' })

@@ -1,5 +1,5 @@
 // src/lib/api.ts
-const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:8080'
+const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:8089'
 
 // ---- Types ----
 export type Project = {
